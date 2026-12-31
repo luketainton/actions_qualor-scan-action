@@ -2,7 +2,7 @@
 
 This action runs Qualor 0.20.1's Node-targeted CLI inside the official `qualor/scanner:0.20.1` image. It keeps Qualor's bundled analyzers and scanner entrypoint while using Node's TLS implementation for the server connection. Certificate and hostname verification remain enabled.
 
-The CLI source is built from the pinned Qualor commit with its supported `build:node` target using Node.js 26.15.1. Pull requests and pushes to `main` are validated by `.gitea/workflows/ci.yml`. Run `.gitea/workflows/release.yml` manually to create a DateVer Gitea release and tag, then build and publish the tag.
+The CLI source is built from the pinned Qualor commit with its supported `build:node` target using Node.js 26.15.1. Pull requests and pushes to `main` are validated by `.gitea/workflows/ci.yml`. Run `.gitea/workflows/release.yml` manually to create a DateVer Gitea release and tag, then build and publish the tag. The release workflow checks out the DateVer tag and scans it with Qualor's `--tag` option, which records the release as a project version without applying a quality gate.
 
 ## Use
 

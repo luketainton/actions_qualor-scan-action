@@ -393,7 +393,8 @@ jobs:
         with:
           server-url: ${{ vars.QUALOR_URL }}
           token: ${{ env.QUALOR_TOKEN }}
-          wait: true
+          wait: false
+          args: --tag ${{ steps.datever.outputs.tag }}
 
       - name: Set up Docker Buildx
         if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
