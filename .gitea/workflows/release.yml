@@ -112,8 +112,8 @@ jobs:
 
       - name: Build and publish the release tag
         env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          REGISTRY_USER: ${{ vars.ACTIONS_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
         run: |
           image=git.tainton.uk/actions/qualor-scan-action
