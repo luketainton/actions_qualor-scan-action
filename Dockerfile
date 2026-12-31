@@ -1,5 +1,5 @@
 # Rebuild Qualor's Node-targeted CLI and keep the official scanner image's analyzers.
-ARG QUALOR_VERSION=0.20.1
+ARG QUALOR_VERSION=0.20.1@sha256:1a48a86c8660f2f58021857d7b0633258067462d9bf9f96df006c3cbde8fcce9
 ARG QUALOR_SOURCE_COMMIT=b79d46fa5a5ae408cb06a0571aad2d31c31d5a51
 
 FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS cli
