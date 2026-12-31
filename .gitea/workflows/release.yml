@@ -30,7 +30,7 @@ jobs:
         id: release_check
         shell: bash
         env:
-          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          API_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
           REPUBLISH: ${{ inputs.republish }}
         run: |
           set -euo pipefail
@@ -225,7 +225,7 @@ jobs:
         id: datever
         shell: bash
         env:
-          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          API_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
           PREVIOUS_TAG: ${{ steps.release_check.outputs.previous }}
           REPUBLISH: ${{ steps.release_check.outputs.republish }}
         run: |
@@ -372,7 +372,7 @@ jobs:
         if: steps.datever.outputs.release == 'true'
         env:
           API_URL: ${{ github.server_url }}/api/v1
-          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          API_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
