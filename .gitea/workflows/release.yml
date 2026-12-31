@@ -23,7 +23,7 @@ jobs:
       - name: Create DateVer tag
         id: datever
         env:
-          API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
           base=$(date -u +'%Y.%m.%d')
           tag=$base
@@ -58,7 +58,7 @@ jobs:
       - name: Build release notes from PRs and commits
         env:
           API_URL: ${{ github.server_url }}/api/v1
-          API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
@@ -132,7 +132,7 @@ jobs:
       - name: Build and publish the release tag
         env:
           REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.GITEA_TOKEN }}
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
         run: |
           image=git.tainton.uk/actions/qualor-scan-action
@@ -144,7 +144,7 @@ jobs:
       - name: Create Gitea release
         env:
           API_URL: ${{ github.server_url }}/api/v1
-          API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
