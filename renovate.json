@@ -1,6 +1,6 @@
 {
-  "assignAutomerge": true,
   "assigneesFromCodeOwners": true,
+  "assignAutomerge": true,
   "dependencyDashboard": {
     "autoclose": true,
     "osvVulnerabilitySummary": "all"
@@ -30,6 +30,11 @@
       "matchPackageNames": ["node"],
       "groupName": "Node.js build image",
       "groupSlug": "node-build-image"
+    },
+    {
+      "matchPackageNames": ["git.tainton.uk/actions/qualor-scan-action"],
+      "matchUpdateTypes": ["pinDigest"],
+      "enabled": false
     },
     {
       "matchDepTypes": ["devDependencies"],
