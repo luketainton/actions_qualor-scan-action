@@ -1,7 +1,10 @@
 {
   "assignAutomerge": true,
   "assigneesFromCodeOwners": true,
-  "dependencyDashboardAutoclose": true,
+  "dependencyDashboard": {
+    "autoclose": true,
+    "osvVulnerabilitySummary": "all"
+  },
   "extends": [
     "config:recommended",
     "docker:pinDigests"
@@ -12,7 +15,6 @@
   "rebaseWhen": "behind-base-branch",
   "rollbackPrs": true,
   "osvVulnerabilityAlerts": true,
-  "dependencyDashboardOSVVulnerabilitySummary": "all",
   "vulnerabilityAlerts": {
     "commitMessagePrefix": "chore(security): ",
     "enabled": true,
