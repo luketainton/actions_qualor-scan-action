@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  releases: write
   pull-requests: read
   packages: write
 
@@ -48,12 +49,12 @@ jobs:
               + os.environ["GITHUB_REPOSITORY"]
               + "/releases"
           )
-          headers = {"Authorization": f"token {os.environ['API_TOKEN']}"}
           releases = []
           page = 1
           while True:
               request = urllib.request.Request(
-                  f"{api}?limit=50&page={page}", headers=headers
+                  f"{api}?limit=50&page={page}",
+                  headers={"Authorization": f"token {os.environ['API_TOKEN']}"},
               )
               with urllib.request.urlopen(request, timeout=30) as response:
                   batch = json.load(response)
