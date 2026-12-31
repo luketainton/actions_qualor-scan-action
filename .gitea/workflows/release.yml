@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: qualor-scan-action-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Create DateVer tag
+        id: datever
+        run: |
+          base=$(date -u +'%Y.%m.%d')
+          tag=$base
+          if git rev-parse -q --verify "refs/tags/$base" >/dev/null; then
+            suffix=$(git tag --list "$base.*" | sed -n "s/^$base\\.\\([0-9][0-9]*\\)$/\\1/p" | sort -n | tail -n 1)
+            if [ -n "$suffix" ]; then
+              next=$((suffix + 1))
+            else
+              next=1
+            fi
+            tag="$base.$next"
+          fi
+          previous=$(git tag --merged HEAD --sort=-version:refname | head -n 1 || true)
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR}@users.noreply.${GITHUB_SERVER_URL#https://}"
+          git tag -a "$tag" -m "Release $tag"
+          git push origin "refs/tags/$tag"
+          {
+            echo "tag=$tag"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build release notes from PRs and commits
+        env:
+          API_URL: ${{ github.server_url }}/api/v1
+          API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ steps.datever.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.datever.outputs.previous }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          api = os.environ["API_URL"].rstrip("/")
+          repo = "/".join(urllib.parse.quote(x, safe="") for x in (os.environ["OWNER"], os.environ["REPO"]))
+          token = os.environ["API_TOKEN"]
+          tag = os.environ["RELEASE_TAG"]
+          previous = os.environ.get("PREVIOUS_TAG", "")
+
+          if previous:
+              revision_range = f"{previous}..{tag}"
+          else:
+              revision_range = tag
+          raw = subprocess.check_output(
+              ["git", "log", "--reverse", "--format=%H%x09%s", revision_range], text=True
+          )
+          commits = [line.split("\t", 1) for line in raw.splitlines() if line]
+          prs = {}
+          unmatched = []
+
+          for sha, subject in commits:
+              url = f"{api}/repos/{repo}/commits/{sha}/pull"
+              request = urllib.request.Request(url, headers={"Authorization": f"token {token}"})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      pr = json.load(response)
+                  number = pr.get("number") or pr.get("index")
+                  if number:
+                      prs[number] = pr.get("title", f"Pull request #{number}")
+                  else:
+                      unmatched.append((sha, subject))
+              except urllib.error.HTTPError as error:
+                  if error.code == 404:
+                      unmatched.append((sha, subject))
+                  else:
+                      raise
+
+          lines = []
+          if prs:
+              lines.append("## Pull requests")
+              lines.extend(f"- {title} (#{number})" for number, title in sorted(prs.items()))
+          if unmatched:
+              if lines:
+                  lines.append("")
+              lines.append("## Commits without a pull request")
+              lines.extend(f"- `{sha[:12]}` {subject}" for sha, subject in unmatched)
+          if not lines:
+              lines = ["No changes found since the previous release."]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("RELEASE_NOTES<<RELEASE_NOTES_EOF\n")
+              env.write("\n".join(lines))
+              env.write("\nRELEASE_NOTES_EOF\n")
+          PY
+
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.datever.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Build and publish the release tag
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.datever.outputs.tag }}
+        run: |
+          image=git.tainton.uk/actions/qualor-scan-action
+          printf '%s' "$REGISTRY_TOKEN" | docker login git.tainton.uk --username "$REGISTRY_USER" --password-stdin
+          docker build --pull --tag "$image:$RELEASE_TAG" --tag "$image:0.20.1-node-cli" .
+          docker push "$image:$RELEASE_TAG"
+          docker push "$image:0.20.1-node-cli"
+
+      - name: Create Gitea release
+        env:
+          API_URL: ${{ github.server_url }}/api/v1
+          API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ steps.datever.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          path = "/".join(urllib.parse.quote(x, safe="") for x in (os.environ["OWNER"], os.environ["REPO"]))
+          payload = {
+              "tag_name": os.environ["RELEASE_TAG"],
+              "target_commitish": os.environ["RELEASE_TAG"],
+              "name": os.environ["RELEASE_TAG"],
+              "body": os.environ["RELEASE_NOTES"],
+              "draft": False,
+              "prerelease": False,
+          }
+          request = urllib.request.Request(
+              f"{os.environ['API_URL'].rstrip('/')}/repos/{path}/releases",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Authorization": f"token {os.environ['API_TOKEN']}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              release = json.load(response)
+          print(f"Created release {release.get('name')} for tag {release.get('tag_name')}")
+          PY

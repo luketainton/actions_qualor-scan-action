@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scanner-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build Node-runtime scanner image
+        run: docker build --pull --tag local/qualor-scan-action:ci .
+      - name: Check CLI and grammar assets
+        run: |
+          output=$(docker run --rm --entrypoint /usr/local/bin/qualor local/qualor-scan-action:ci version)
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq 'qualor 0.20.1 (linux-x64)'
+          printf '%s\n' "$output" | grep -Fq 'grammars:'
+          node_version=$(docker run --rm --entrypoint /opt/qualor/node26/bin/node local/qualor-scan-action:ci --version)
+          printf 'Node.js %s\n' "$node_version"
+          test "$node_version" = 'v26.15.1'

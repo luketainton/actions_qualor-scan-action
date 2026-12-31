@@ -1,0 +1,100 @@
+name: Qualor scan (Node TLS)
+description: Run Qualor's scanner with its Node-built CLI and the official analyzer image
+author: Qualor contributors
+branding:
+  icon: shield
+  color: blue
+inputs:
+  server-url:
+    description: Your Qualor server URL
+    required: true
+  token:
+    description: A project analysis token; pass it from a secret
+    required: true
+  project-key:
+    description: Qualor project key (defaults to qualor.yml, then the repository path)
+    required: false
+  config:
+    description: Path to qualor.yml when it is not at the repository root
+    required: false
+  wait:
+    description: Wait for the quality gate and fail when it fails
+    required: false
+    default: 'true'
+  args:
+    description: Additional qualor scan arguments, separated by spaces
+    required: false
+runs:
+  using: docker
+  image: docker://git.tainton.uk/actions/qualor-scan-action:0.20.1-node-cli
+  entrypoint: /bin/sh
+  args:
+    - -c
+    - |
+      set -u
+
+      fail() {
+        echo "::error::$1"
+        exit 2
+      }
+
+      input() {
+        v=$(sed -z -n "s/^INPUT_$1=//p" "/proc/$$/environ" 2>/dev/null)
+        if [ -z "$v" ]; then
+          v=$(printenv "INPUT_$(echo "$1" | sed 's/-/_/g')" || true)
+        fi
+        printf '%s' "$v"
+      }
+
+      HOME=/tmp/qualor-home
+      export HOME
+      mkdir -p "$HOME"
+      GIT_CONFIG_COUNT=1
+      GIT_CONFIG_KEY_0=safe.directory
+      GIT_CONFIG_VALUE_0='*'
+      export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+      QUALOR_TRIVY_CACHE_DIR=${QUALOR_TRIVY_CACHE_DIR:-${GITHUB_WORKSPACE:-$PWD}/.qualor/trivy}
+      export QUALOR_TRIVY_CACHE_DIR
+      cd "${GITHUB_WORKSPACE:-.}" || fail 'The workspace is missing: run checkout before this step'
+
+      extra=$(input ARGS)
+      case " $extra " in
+        *' --dry-run '*) dry=true ;;
+        *) dry=false ;;
+      esac
+
+      url=$(input SERVER-URL)
+      [ -n "$url" ] || url=${QUALOR_URL:-}
+      [ -n "$url" ] || [ "$dry" = true ] || fail 'The server-url input is empty'
+
+      token=$(input TOKEN)
+      [ -n "$token" ] || token=${QUALOR_TOKEN:-}
+      [ -n "$token" ] || [ "$dry" = true ] || fail 'The token input is empty'
+      unset INPUT_TOKEN QUALOR_TOKEN
+      if [ -n "$token" ]; then
+        QUALOR_TOKEN=$token
+        export QUALOR_TOKEN
+      fi
+      unset token
+
+      set --
+      [ -z "$url" ] || set -- --server-url "$url"
+      key=$(input PROJECT-KEY)
+      [ -z "$key" ] || set -- "$@" "--project-key=$key"
+      config=$(input CONFIG)
+      [ -z "$config" ] || set -- "$@" --config "$config"
+      case $(input WAIT) in
+        '' | true | True | TRUE) ;;
+        false | False | FALSE) set -- "$@" --no-wait ;;
+        *) fail 'The wait input must be true or false' ;;
+      esac
+      set -f
+      # shellcheck disable=SC2086
+      set -- "$@" $extra
+      set +f
+
+      if git ls-files -- '*.cs' 2>/dev/null | grep -q .; then
+        echo '::warning::This repository has C# files. Use Qualor dotnet scan for C# analysis.'
+      fi
+
+      exec qualor-entrypoint scan "$@"
