@@ -42,6 +42,7 @@ jobs:
           import subprocess
           import sys
           import urllib.request
+          from urllib.error import HTTPError
 
           api = (
               os.environ["GITHUB_SERVER_URL"].rstrip("/")
@@ -56,8 +57,14 @@ jobs:
                   f"{api}?limit=50&page={page}",
                   headers={"Authorization": f"token {os.environ['API_TOKEN']}"},
               )
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  batch = json.load(response)
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      batch = json.load(response)
+              except HTTPError as error:
+                  detail = error.read().decode("utf-8", "replace").strip()
+                  raise SystemExit(
+                      f"Release API returned HTTP {error.code}: {detail[:500]}"
+                  ) from error
               if not isinstance(batch, list):
                   raise SystemExit("Gitea returned an invalid release list.")
               if not batch:
