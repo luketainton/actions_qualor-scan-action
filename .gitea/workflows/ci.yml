@@ -11,8 +11,68 @@ permissions:
 jobs:
   scanner-image:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Qualor 1Password reference
+        id: qualor-reference
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          REFERENCES: ${{ vars.GLOBAL_ONEPASSWORD_REFERENCES }}
+        run: |
+          python3 - <<'PYCODE'
+          import json
+          import os
+
+          setting = "GLOBAL_ONEPASSWORD_REFERENCES"
+          try:
+              references = json.loads(os.environ["REFERENCES"] or "{}")
+          except json.JSONDecodeError:
+              raise SystemExit(f"{setting} must be a JSON object") from None
+          if not isinstance(references, dict):
+              raise SystemExit(f"{setting} must be a JSON object")
+
+          key = "QUALOR_TOKEN"
+          reference = references.get(key)
+          if (
+              not isinstance(reference, str)
+              or not reference.startswith("op://")
+              or reference != reference.strip()
+              or any(ord(char) < 32 or ord(char) == 127 for char in reference)
+          ):
+              raise SystemExit(f"Set a bare op:// reference for {key} in {setting}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"reference={reference}", file=output)
+          PYCODE
+
+      - name: Configure 1Password for Qualor
+        if: steps.qualor-reference.outcome == 'success'
+        uses: https://github.com/1Password/load-secrets-action/configure@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          service-account-token: ${{ secrets.ONEPASSWORD_SERVICE_ACCOUNT_TOKEN }}
+
+      - name: Load Qualor project token
+        id: qualor-token
+        if: steps.qualor-reference.outcome == 'success'
+        uses: https://github.com/1Password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: true
+        env:
+          QUALOR_TOKEN: ${{ steps.qualor-reference.outputs.reference }}
+
+      - name: Scan with Qualor
+        if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.qualor-token.outcome == 'success'
+        uses: ./
+        with:
+          server-url: ${{ vars.QUALOR_URL }}
+          token: ${{ env.QUALOR_TOKEN }}
+          wait: true
+
       - name: Build Node-runtime scanner image
         run: docker build --pull --tag local/qualor-scan-action:ci .
       - name: Check CLI and grammar assets
