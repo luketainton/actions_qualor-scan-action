@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      republish:
+        description: Rebuild and republish the latest release image without creating a release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,42 +25,256 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Create DateVer tag
-        id: datever
+      - name: Check release changes
+        id: release_check
+        shell: bash
         env:
           API_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          REPUBLISH: ${{ inputs.republish }}
         run: |
-          base=$(date -u +'%Y.%m.%d')
-          tag=$base
-          suffix=0
-          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
-            status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-              --header "Authorization: token $API_TOKEN" \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
-            if [ "$status" = 404 ]; then
-              echo "Reusing existing DateVer tag without a release: $tag"
-              break
+          set -euo pipefail
+          git fetch --prune --prune-tags origin
+
+          previous=$(python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import urllib.request
+
+          api = (
+              os.environ["GITHUB_SERVER_URL"].rstrip("/")
+              + "/api/v1/repos/"
+              + os.environ["GITHUB_REPOSITORY"]
+              + "/releases"
+          )
+          headers = {"Authorization": f"token {os.environ['API_TOKEN']}"}
+          releases = []
+          page = 1
+          while True:
+              request = urllib.request.Request(
+                  f"{api}?limit=50&page={page}", headers=headers
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  batch = json.load(response)
+              if not isinstance(batch, list):
+                  raise SystemExit("Gitea returned an invalid release list.")
+              if not batch:
+                  break
+              releases.extend(batch)
+              if len(batch) < 50:
+                  break
+              page += 1
+
+          candidates = []
+          for release in releases:
+              if release.get("draft") or release.get("prerelease"):
+                  continue
+              tag = release.get("tag_name")
+              if not tag:
+                  continue
+              ref = f"refs/tags/{tag}"
+              local = subprocess.run(
+                  ["git", "rev-parse", "--verify", ref],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              if local.returncode:
+                  fetched = subprocess.run(
+                      ["git", "fetch", "origin", f"{ref}:{ref}"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  if fetched.returncode:
+                      remote = subprocess.run(
+                          ["git", "ls-remote", "--exit-code", "--refs", "origin", ref],
+                          capture_output=True,
+                          text=True,
+                      )
+                      if remote.returncode == 2 and not remote.stdout.strip():
+                          print(f"Skipping release with a deleted tag: {tag}", file=sys.stderr)
+                          continue
+                      if remote.returncode != 0:
+                          raise SystemExit(f"Could not inspect remote tag for release {tag}.")
+                      raise SystemExit(f"Could not fetch existing tag for release {tag}.")
+              ancestor = subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", ref, "HEAD"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              if ancestor.returncode == 1:
+                  continue
+              if ancestor.returncode != 0:
+                  raise SystemExit(f"Could not inspect ancestry for release tag {tag}.")
+              distance = int(
+                  subprocess.check_output(
+                      ["git", "rev-list", "--count", f"{ref}..HEAD"], text=True
+                  )
+              )
+              candidates.append(
+                  (distance, release.get("published_at") or release.get("created_at") or "", tag)
+              )
+
+          if candidates:
+              nearest_distance = min(candidate[0] for candidate in candidates)
+              nearest = [candidate for candidate in candidates if candidate[0] == nearest_distance]
+              print(max(nearest, key=lambda candidate: candidate[1])[2])
+          else:
+              print("")
+          PY
+          )
+
+          if [[ -n "$previous" ]]; then
+            previous_commit=$(git rev-parse "refs/tags/$previous^{commit}")
+            head_commit=$(git rev-parse HEAD)
+            if [[ "$previous_commit" == "$head_commit" ]]; then
+              if [[ "${REPUBLISH}" == "true" ]]; then
+                echo "Release $previous already exists; republishing its image."
+                {
+                  echo "release=false"
+                  echo "republish=true"
+                  echo "tag=$previous"
+                  echo "previous=$previous"
+                } >> "$GITHUB_OUTPUT"
+              else
+                echo "No commits since release $previous; skipping release."
+                {
+                  echo "release=false"
+                  echo "republish=false"
+                  echo "previous=$previous"
+                } >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
             fi
-            if [ "$status" != 200 ]; then
-              echo "Could not check release for tag $tag (HTTP $status)" >&2
+          fi
+          {
+            echo "release=true"
+            echo "republish=false"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve registry configuration
+        if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
+        id: registry
+        shell: bash
+        env:
+          REGISTRY_URL: ${{ vars.PACKAGES_REGISTRY_URL }}
+          REGISTRY_NETWORK: ${{ vars.PACKAGES_REGISTRY_NETWORK }}
+          REGISTRY_USERNAME: ${{ vars.ACTIONS_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.ACTIONS_TOKEN }}
+        run: |
+          set -euo pipefail
+          plain_http=false
+          case "$REGISTRY_URL" in
+            http://*) registry="${REGISTRY_URL#http://}"; plain_http=true ;;
+            https://*) registry="${REGISTRY_URL#https://}" ;;
+            *) registry="$REGISTRY_URL" ;;
+          esac
+          if ! [[ "$registry" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$ ]]; then
+            echo "PACKAGES_REGISTRY_URL must be a registry hostname or host:port, optionally with http:// or https://." >&2
+            exit 1
+          fi
+          if [[ -z "$REGISTRY_USERNAME" || -z "$REGISTRY_PASSWORD" ]]; then
+            echo "Registry credentials are missing." >&2
+            exit 1
+          fi
+          printf 'host=%s\nplain_http=%s\n' "$registry" "$plain_http" >> "$GITHUB_OUTPUT"
+          if [[ -n "$REGISTRY_NETWORK" ]]; then
+            if ! [[ "$REGISTRY_NETWORK" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+              echo "Invalid PACKAGES_REGISTRY_NETWORK." >&2
               exit 1
+            fi
+            printf 'driver_opts=network=%s\n' "$REGISTRY_NETWORK" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$plain_http" == true ]]; then
+            docker_config="$(mktemp -d)"
+            printf 'DOCKER_CONFIG=%s\nBUILDX_CONFIG=%s/buildx\n' "$docker_config" "$docker_config" >> "$GITHUB_ENV"
+            printf 'config<<EOF\n[registry."%s"]\n  http = true\nEOF\n' "$registry" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure internal registry credentials for Buildx
+        if: (steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true') && steps.registry.outputs.plain_http == 'true'
+        shell: bash
+        env:
+          REGISTRY: ${{ steps.registry.outputs.host }}
+          REGISTRY_USERNAME: ${{ vars.ACTIONS_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.ACTIONS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+
+          registry = os.environ["REGISTRY"]
+          username = os.environ["REGISTRY_USERNAME"]
+          password = os.environ["REGISTRY_PASSWORD"]
+          if not username or not password:
+              raise SystemExit("Registry credentials are missing.")
+          auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+          path = Path(os.environ["DOCKER_CONFIG"]) / "config.json"
+          with path.open("x") as config:
+              json.dump({"auths": {registry: {"auth": auth}}}, config)
+          PY
+
+      - name: Create DateVer tag
+        if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
+        id: datever
+        shell: bash
+        env:
+          API_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          PREVIOUS_TAG: ${{ steps.release_check.outputs.previous }}
+          REPUBLISH: ${{ steps.release_check.outputs.republish }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPUBLISH" == "true" ]]; then
+            {
+              echo "release=false"
+              echo "tag=$PREVIOUS_TAG"
+              echo "previous=$PREVIOUS_TAG"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --prune --prune-tags origin
+          previous="$PREVIOUS_TAG"
+          base=$(date -u +'%Y.%m.%d')
+          suffix=1
+          tag="$base.$suffix"
+          head_commit=$(git rev-parse HEAD)
+          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
+            tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+            if [[ "$tag_commit" == "$head_commit" ]]; then
+              status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+                --header "Authorization: token $API_TOKEN" \
+                "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+              if [[ "$status" == "404" ]]; then
+                echo "Reusing existing unreleased DateVer tag for this commit: $tag"
+                break
+              fi
+              if [[ "$status" != "200" ]]; then
+                echo "Could not check release for tag $tag (HTTP $status)" >&2
+                exit 1
+              fi
             fi
             suffix=$((suffix + 1))
             tag="$base.$suffix"
           done
-          previous=$(git tag --merged HEAD --sort=-version:refname | grep -Fvx "$tag" | head -n 1 || true)
-          git config user.name "${GITHUB_ACTOR}"
-          git config user.email "${GITHUB_ACTOR}@users.noreply.${GITHUB_SERVER_URL#https://}"
           if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            git config user.name "${GITHUB_ACTOR}"
+            git config user.email "${GITHUB_ACTOR}@users.noreply.${GITHUB_SERVER_URL#https://}"
             git tag -a "$tag" -m "Release $tag"
             git push origin "refs/tags/$tag"
           fi
           {
+            echo "release=true"
             echo "tag=$tag"
             echo "previous=$previous"
           } >> "$GITHUB_OUTPUT"
 
       - name: Build release notes from PRs and commits
+        if: steps.datever.outputs.release == 'true'
         env:
           RELEASE_TAG: ${{ steps.datever.outputs.tag }}
           PREVIOUS_TAG: ${{ steps.datever.outputs.previous }}
@@ -105,24 +324,51 @@ jobs:
           PY
 
       - name: Check out the release tag
+        if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.datever.outputs.tag }}
           fetch-depth: 0
 
+
+      - name: Set up Docker Buildx
+        if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+          buildkitd-config-inline: ${{ steps.registry.outputs.config }}
+          driver-opts: ${{ steps.registry.outputs.driver_opts }}
+
+      - name: Log in to Gitea Package Registry
+        if: (steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true') && steps.registry.outputs.plain_http != 'true'
+
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ${{ steps.registry.outputs.host }}
+          username: ${{ vars.ACTIONS_USERNAME }}
+          password: ${{ secrets.ACTIONS_TOKEN }}
+
       - name: Build and publish the release tag
-        env:
-          REGISTRY_USER: ${{ vars.ACTIONS_USERNAME }}
-          REGISTRY_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
-          RELEASE_TAG: ${{ steps.datever.outputs.tag }}
+        if: steps.release_check.outputs.release == 'true' || steps.release_check.outputs.republish == 'true'
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          push: true
+          pull: true
+          tags: |
+            ${{ steps.registry.outputs.host }}/actions/qualor-scan-action:${{ steps.datever.outputs.tag }}
+            ${{ steps.registry.outputs.host }}/actions/qualor-scan-action:0.20.1-node-cli
+
+      - name: Remove internal registry credentials
+        if: always() && steps.registry.outputs.plain_http == 'true'
+        shell: bash
         run: |
-          image=git.tainton.uk/actions/qualor-scan-action
-          printf '%s' "$REGISTRY_TOKEN" | docker login git.tainton.uk --username "$REGISTRY_USER" --password-stdin
-          docker build --pull --tag "$image:$RELEASE_TAG" --tag "$image:0.20.1-node-cli" .
-          docker push "$image:$RELEASE_TAG"
-          docker push "$image:0.20.1-node-cli"
+          if [[ -n "${DOCKER_CONFIG:-}" && "${BUILDX_CONFIG:-}" == "${DOCKER_CONFIG}/buildx" ]]; then
+            rm -f -- "$DOCKER_CONFIG/config.json"
+          fi
 
       - name: Create Gitea release
+        if: steps.datever.outputs.release == 'true'
         env:
           API_URL: ${{ github.server_url }}/api/v1
           API_TOKEN: ${{ secrets.GITEA_TOKEN }}
